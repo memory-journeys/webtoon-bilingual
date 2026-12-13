@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Webtoon bilingual double-tap
 // @namespace    https://github.com/memory-journeys/webtoon-bilingual
-// @version      1.4
-// @description  Double-tap a panel to see the same spot in English. Double-tap again (or ✕) to go back. ➕ saves the panel to Memory Journeys.
+// @version      1.5
+// @description  Double-tap a panel to see the same spot in a second language (English, or Spanish when you read in English). Double-tap again (or ✕) to go back. ➕ saves the panel to Memory Journeys.
 // @homepageURL  https://github.com/memory-journeys/webtoon-bilingual
 // @supportURL   https://github.com/memory-journeys/webtoon-bilingual/issues
 // @license      MIT
@@ -18,30 +18,49 @@
   window.__wtBilingual = true;
 
   // ---- settings -----------------------------------------------------------
-  const TARGET_LANG = 'en';
-  // reading-language title_no -> English title_no. Unknown series are asked once.
-  const KNOWN = { 2208: 2154 }; // Lector omnisciente -> Omniscient Reader
   const LS = 'wtBilingual:';
+  // WEBTOON's languages (the first part of its addresses)
+  const NAMES = { en: 'English', es: 'Español', fr: 'Français', de: 'Deutsch', th: 'ไทย', id: 'Indonesia', 'zh-hant': '中文' };
+  // the same series in each language (title_no). Unknown series are asked once.
+  const SERIES = [{ en: 2154, es: 2208 }]; // Omniscient Reader / Lector omnisciente
 
   // ---- where are we -------------------------------------------------------
   const url = new URL(location.href);
   const lang = url.pathname.split('/')[1];
   const titleNo = +url.searchParams.get('title_no');
   const episodeNo = +url.searchParams.get('episode_no');
-  if (!titleNo || !episodeNo || lang === TARGET_LANG) return;
+  if (!titleNo || !episodeNo || !NAMES[lang]) return;
+
+  // The second language: English, or for someone reading in English, Spanish. Tap the language
+  // tag in the bar to choose another; it is kept per reading language.
+  const TARGET_KEY = LS + 'target:' + lang;
+  let TARGET_LANG = localStorage.getItem(TARGET_KEY) || (lang === 'en' ? 'es' : 'en');
+  if (!NAMES[TARGET_LANG] || TARGET_LANG === lang) TARGET_LANG = lang === 'en' ? 'es' : 'en';
+  const targetName = () => NAMES[TARGET_LANG];
+  function chooseTarget() {
+    const codes = Object.keys(NAMES).filter((c) => c !== lang);
+    const ans = (prompt('Bilingual reader: second language?\n' + codes.map((c) => c + ' = ' + NAMES[c]).join('\n'), TARGET_LANG) || '').trim().toLowerCase();
+    if (!codes.includes(ans) || ans === TARGET_LANG) return false;
+    localStorage.setItem(TARGET_KEY, ans);
+    location.reload();
+    return true;
+  }
 
   const isContent = (u) => u && !/warning|notice/i.test(u);
 
   function targetTitle() {
-    const saved = localStorage.getItem(LS + 'title:' + titleNo);
+    const key = LS + 'title:' + lang + ':' + titleNo + ':' + TARGET_LANG;
+    // (versions before 1.5 kept only the English number, as title:<title_no>)
+    const saved = localStorage.getItem(key) || (TARGET_LANG === 'en' ? localStorage.getItem(LS + 'title:' + titleNo) : null);
     if (saved) return +saved;
-    if (KNOWN[titleNo]) return KNOWN[titleNo];
+    const known = SERIES.find((x) => x[lang] === titleNo && x[TARGET_LANG]);
+    if (known) return known[TARGET_LANG];
     const ans = prompt(
-      'Bilingual reader: English title_no for this series?\n' +
-        '(Open the series in English; it is the number after title_no= in the address.)'
+      'Bilingual reader: the ' + targetName() + ' title_no of this series?\n' +
+        '(Open the series in ' + targetName() + ' on webtoons.com; it is the number after title_no= in the address.)'
     );
     if (ans && /^\d+$/.test(ans.trim())) {
-      localStorage.setItem(LS + 'title:' + titleNo, ans.trim());
+      localStorage.setItem(key, ans.trim());
       return +ans.trim();
     }
     return null;
@@ -64,7 +83,7 @@
     return out;
   }
 
-  // ---- the English episode ------------------------------------------------
+  // ---- the episode in the second language ------------------------------------------------
   let enCache = null;
   async function englishImages(enTitle) {
     if (enCache) return enCache;
@@ -103,7 +122,7 @@
     a.sort((p, q) => p[0] - q[0]);
     localStorage.setItem(anchorKey, JSON.stringify(a));
   }
-  // English y = Spanish y + delta(s); delta interpolated between saved anchors
+  // second-language y = reading y + delta(s); delta interpolated between saved anchors
   function manualDelta(s) {
     const a = loadAnchors();
     if (!a.length) return null;
@@ -240,7 +259,7 @@
     setTimeout(() => t.remove(), ms);
   }
 
-  // ---- ➕: save the Spanish panel as a place in Memory Journeys --------------
+  // ---- ➕: save the panel you read as a place in Memory Journeys --------------
   // Opens memory-journeys.com/quick-add, which saves the picture with the user's own login and
   // closes itself. The picture goes only to that page (postMessage with its exact origin).
   // Pictures go only to memory-journeys.com. For testing the app on your own computer, the
@@ -249,7 +268,7 @@
   const MJ = MJ_LOCAL.test(localStorage.getItem(LS + 'mj') || '') ? localStorage.getItem(LS + 'mj') : 'https://www.memory-journeys.com';
   const seriesName = () => (document.title.split('|').pop() || '').trim() || 'Webtoon';
 
-  // What was on screen around the tap, in the Spanish strip (source px), as a JPEG.
+  // What was on screen around the tap, in the strip you read (source px), as a JPEG.
   async function panelBlob(es, s0, clientY, colScale) {
     const W = es[0].w;
     let y0 = s0 - clientY / colScale;
@@ -313,8 +332,8 @@
 
     let en;
     try { en = await englishImages(enTitle); }
-    catch (e) { toast('Could not load the English episode.'); return; }
-    if (!en.length) { toast('English episode ' + episodeNo + ' is not readable here (locked?).'); return; }
+    catch (e) { toast('Could not load the ' + targetName() + ' episode.'); return; }
+    if (!en.length) { toast(targetName() + ' episode ' + episodeNo + ' is not readable here (locked?).'); return; }
 
     const ov = document.createElement('div');
     ov.id = 'wtb-ov';
@@ -334,7 +353,7 @@
 
     const bar = document.createElement('div');
     bar.id = 'wtb-bar';
-    bar.innerHTML = `<span class="tag">EN</span><button class="add" title="Save this Spanish panel to Memory Journeys">➕</button><button class="pin" title="Save: the English now matches where I tapped">📌 Fix</button><button class="x">✕</button>`;
+    bar.innerHTML = `<button class="tag" title="Second language: tap to change">${TARGET_LANG.toUpperCase()}</button><button class="add" title="Save this panel to Memory Journeys">➕</button><button class="pin" title="Save: this now matches where I tapped">📌 Fix</button><button class="x">✕</button>`;
     const mark = document.createElement('div');
     mark.id = 'wtb-mark';
     mark.style.top = clientY - 1 + 'px';
@@ -356,6 +375,7 @@
     ov.addEventListener('wheel', () => (open && (open.touched = true)), { passive: true });
     bar.querySelector('.x').onclick = close;
     bar.querySelector('.add').onclick = () => quickAdd(es, s0, clientY, colScale);
+    bar.querySelector('.tag').onclick = () => chooseTarget();
     bar.querySelector('.pin').onclick = () => {
       if (!open) return;
       const d = enYAtClient(open, open.clientY) - open.s0;
@@ -375,7 +395,7 @@
     if (!open) return;
     const o = open;
     open = null;
-    // bring the Spanish page to where the English was left
+    // bring the page you read to where the second language was left
     const e = enYAtClient(o, o.clientY);
     const d = manualDelta(o.s0) ?? 0;
     const s = e - d;
